@@ -91,7 +91,7 @@
     "vite-plugin-ejs": "1.7.0",
     "vite-plugin-svgr": "4.3.0",
     "vite-tsconfig-paths": "5.1.4",
-    "vitest": "3.2.4",
+    "vitest": "5.1.2",
     "zustand": "5.0.16"
   },
   "scripts": {
