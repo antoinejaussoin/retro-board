@@ -850,12 +850,12 @@ async fn socket_refuses_anonymous_edits_and_locked_board_reads() {
     );
 }
 
-async fn socket_roundtrip(
-    base: &str,
-    cookie: Option<&str>,
-    event: &str,
-    payload: &Value,
-) -> String {
+struct PollingSocket {
+    client: reqwest::Client,
+    url: String,
+}
+
+async fn open_socket(base: &str, cookie: Option<&str>) -> PollingSocket {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         .build()
@@ -881,17 +881,41 @@ async fn socket_roundtrip(
         .await
         .unwrap();
     let _ = client.get(&url).send().await.unwrap().text().await;
-    let packet = format!("42{}", serde_json::json!([event, payload]));
-    client
-        .post(&url)
-        .header("content-type", "text/plain;charset=UTF-8")
-        .body(packet)
-        .send()
-        .await
-        .unwrap();
+    PollingSocket { client, url }
+}
+
+impl PollingSocket {
+    async fn emit(&self, event: &str, payload: &Value) {
+        let packet = format!("42{}", serde_json::json!([event, payload]));
+        self.client
+            .post(&self.url)
+            .header("content-type", "text/plain;charset=UTF-8")
+            .body(packet)
+            .send()
+            .await
+            .unwrap();
+    }
+}
+
+async fn socket_roundtrip(
+    base: &str,
+    cookie: Option<&str>,
+    event: &str,
+    payload: &Value,
+) -> String {
+    let socket = open_socket(base, cookie).await;
+    socket.emit(event, payload).await;
     let mut body = String::new();
     for _ in 0..4 {
-        let chunk = client.get(&url).send().await.unwrap().text().await.unwrap();
+        let chunk = socket
+            .client
+            .get(&socket.url)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
         if chunk.is_empty() {
             continue;
         }
@@ -901,4 +925,193 @@ async fn socket_roundtrip(
         }
     }
     body
+}
+
+async fn anonymous_user(client: &reqwest::Client, base: &str, name: &str) -> (String, String) {
+    let response = client
+        .post(format!("{base}/api/auth/anonymous/login"))
+        .json(&serde_json::json!({
+            "username": format!("ANONUSER__{name}__ANONUSER"),
+            "password": "secret",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{name} should be able to log in");
+    let cookie = cookie_from(&response);
+    let me: Value = client
+        .get(format!("{base}/api/me"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = me["id"].as_str().unwrap_or("").to_owned();
+    assert!(!id.is_empty(), "{name} should have a user id, got {me}");
+    (cookie, id)
+}
+
+fn stored_post(db: &str, id: &str) -> Option<(String, String, String)> {
+    let row = psql(
+        db,
+        &format!("SELECT content, COALESCE(action, ''), user_id FROM posts WHERE id = '{id}'"),
+    );
+    if row.is_empty() {
+        return None;
+    }
+    let mut parts = row.splitn(3, '|');
+    Some((
+        parts.next().unwrap_or("").to_owned(),
+        parts.next().unwrap_or("").to_owned(),
+        parts.next().unwrap_or("").to_owned(),
+    ))
+}
+
+async fn wait_for_post(db: &str, id: &str, content: &str, action: &str, author: &str) {
+    let mut last = String::from("<missing>");
+    for _ in 0..30 {
+        if let Some((stored_content, stored_action, stored_author)) = stored_post(db, id) {
+            last = format!("{stored_content}|{stored_action}|{stored_author}");
+            if stored_content == content && stored_action == action && stored_author == author {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("post {id} was {last}, wanted {content}|{action}|{author}");
+}
+
+#[tokio::test]
+async fn a_logged_in_participant_can_set_an_action_on_another_authors_card() {
+    let server = boot_with(1, &[]).await;
+    let client = reqwest::Client::new();
+    let (owner_cookie, _) = anonymous_user(&client, &server.base, "Ada").await;
+    let (author_cookie, author_id) = anonymous_user(&client, &server.base, "Bea").await;
+    let (peer_cookie, _) = anonymous_user(&client, &server.base, "Cy").await;
+    let created: Value = client
+        .post(format!("{}/api/create", server.base))
+        .header("cookie", &owner_cookie)
+        .header("content-type", "application/json")
+        .body("")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = created["id"].as_str().unwrap();
+    let post_id = "b7c1c0a0-6530-4c1a-9c1a-000000000653";
+    let content = "Ship the notes";
+
+    let author = open_socket(&server.base, Some(&author_cookie)).await;
+    author
+        .emit(
+            "retrospected/posts/add/success",
+            &serde_json::json!({
+                "sessionId": session_id,
+                "ack": "1",
+                "payload": {
+                    "id": post_id,
+                    "content": content,
+                    "column": 0,
+                    "action": null,
+                    "giphy": null,
+                    "rank": "m",
+                    "group": null
+                }
+            }),
+        )
+        .await;
+    wait_for_post(&server.db, post_id, content, "", &author_id).await;
+
+    let owner = open_socket(&server.base, Some(&owner_cookie)).await;
+    owner
+        .emit(
+            "retrospected/posts/edit",
+            &serde_json::json!({
+                "sessionId": session_id,
+                "ack": "2",
+                "payload": {
+                    "post": {
+                        "id": post_id,
+                        "content": content,
+                        "action": "Book a follow-up",
+                        "giphy": null,
+                        "column": 0,
+                        "rank": "m"
+                    },
+                    "groupId": null
+                }
+            }),
+        )
+        .await;
+    wait_for_post(&server.db, post_id, content, "Book a follow-up", &author_id).await;
+
+    let peer = open_socket(&server.base, Some(&peer_cookie)).await;
+    peer.emit(
+        "retrospected/posts/edit",
+        &serde_json::json!({
+            "sessionId": session_id,
+            "ack": "3",
+            "payload": {
+                "post": {
+                    "id": post_id,
+                    "content": content,
+                    "action": "Bring it to the next retro",
+                    "giphy": null,
+                    "column": 0,
+                    "rank": "m"
+                },
+                "groupId": null
+            }
+        }),
+    )
+    .await;
+    wait_for_post(
+        &server.db,
+        post_id,
+        content,
+        "Bring it to the next retro",
+        &author_id,
+    )
+    .await;
+
+    let rejected = socket_roundtrip(
+        &server.base,
+        Some(&peer_cookie),
+        "retrospected/posts/edit",
+        &serde_json::json!({
+            "sessionId": session_id,
+            "ack": "4",
+            "payload": {
+                "post": {
+                    "id": post_id,
+                    "content": "rewritten by someone else",
+                    "action": "Bring it to the next retro",
+                    "giphy": null,
+                    "column": 0,
+                    "rank": "m"
+                },
+                "groupId": null
+            }
+        }),
+    )
+    .await;
+    assert!(
+        rejected.contains("action_unauthorised"),
+        "rewriting another author's card must be refused, got {rejected}"
+    );
+    let (stored_content, stored_action, stored_author) = stored_post(&server.db, post_id)
+        .expect("the card should still be stored after the refused edit");
+    assert_eq!(
+        (
+            stored_content.as_str(),
+            stored_action.as_str(),
+            stored_author.as_str()
+        ),
+        (content, "Bring it to the next retro", author_id.as_str()),
+        "a refused text edit must leave the card, its action, and its author unchanged"
+    );
 }
