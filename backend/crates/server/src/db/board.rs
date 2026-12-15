@@ -499,7 +499,21 @@ pub fn can_group(
             || !options.restrict_grouping_to_moderator)
 }
 
-/// Content changes belong to the author. Placement changes belong to whoever may reorder.
+/// Whether this edit rewrites the card text or gif.
+///
+/// The action is a shared follow-up. Any logged-in participant may set it, as
+/// earlier versions did, so an action-only edit does not count as content.
+pub fn author_content_changed(
+    current_content: &str,
+    next_content: &str,
+    current_giphy: Option<&str>,
+    next_giphy: Option<&str>,
+) -> bool {
+    current_content != next_content || current_giphy != next_giphy
+}
+
+/// Card text and gif belong to the author. Placement changes belong to whoever may reorder.
+/// An action-only edit changes neither, so any logged-in participant may save it.
 pub fn post_edit_allowed(
     actor: &str,
     author: &str,
@@ -518,8 +532,24 @@ pub fn post_edit_allowed(
 
 #[cfg(test)]
 mod permission_tests {
-    use super::{can_edit_title, can_reorder, post_edit_allowed};
+    use super::{author_content_changed, can_edit_title, can_reorder, post_edit_allowed};
     use crate::models::SessionOptions;
+
+    #[test]
+    fn any_participant_may_set_an_action_without_rewriting_the_card() {
+        let action_only = author_content_changed("note", "note", None, None);
+        assert!(!action_only);
+        assert!(post_edit_allowed("bob", "ada", action_only, false, false));
+
+        let rewritten = author_content_changed("note", "rewritten", None, None);
+        assert!(rewritten);
+        assert!(!post_edit_allowed("bob", "ada", rewritten, false, true));
+
+        let gif_changed = author_content_changed("note", "note", None, Some("gif"));
+        assert!(gif_changed);
+        assert!(!post_edit_allowed("bob", "ada", gif_changed, false, true));
+        assert!(post_edit_allowed("ada", "ada", rewritten, false, false));
+    }
 
     #[test]
     fn strangers_cannot_edit_card_text_or_move_when_reordering_is_closed() {

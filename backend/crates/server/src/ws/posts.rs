@@ -84,9 +84,12 @@ pub(super) fn edit_post<A: Adapter>(
             emit_error(&socket, "cannot_edit_post", None);
             return;
         };
-        let content_changed = current.content != update.post.content
-            || current.action.as_deref() != update.post.action.as_deref()
-            || current.giphy.as_deref() != update.post.giphy.as_deref();
+        let content_changed = db::author_content_changed(
+            &current.content,
+            &update.post.content,
+            current.giphy.as_deref(),
+            update.post.giphy.as_deref(),
+        );
         let placement_changed = current.column != update.post.column
             || current.rank != update.post.rank
             || current.group.as_ref().map(|group| group.id.as_str()) != update.group_id.as_deref();
