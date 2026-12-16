@@ -40,8 +40,8 @@ serde_json.workspace = true
 serde_urlencoded = "0.7"
 sha1 = "0.10"
 sha2 = "0.10"
-socketioxide = { version = "0.17", features = ["extensions", "state"] }
-socketioxide-core = "0.17"
+socketioxide = { version = "=0.17.2", features = ["extensions", "state"] }
+socketioxide-core = "=0.17.0"
 socketioxide-redis = "=0.3.0"
 sqlx.workspace = true
 thiserror.workspace = true
