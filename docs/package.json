@@ -22,7 +22,7 @@
     "@types/react-syntax-highlighter": "15.5.13",
     "clsx": "2.1.1",
     "file-loader": "6.2.0",
-    "query-string": "10.0.0",
+    "query-string": "10.0.1",
     "random-words": "2.0.1",
     "react": "19.3.1",
     "react-copy-to-clipboard": "5.1.1",
@@ -32,10 +32,16 @@
   },
   "devDependencies": {
     "@docusaurus/module-type-aliases": "3.10.2",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.4",
     "@types/react-helmet": "6.1.11",
     "@types/react-router-dom": "5.3.3",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "http-proxy-middleware": "2.0.12",
+    "terser": "5.51.4",
+    "ws@8": "8.23.1"
   },
   "browserslist": {
     "production": [

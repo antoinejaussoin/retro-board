@@ -2,7 +2,7 @@ name: "Alpha Build"
 
 on:
   push:
-    branches: [lastfixes]
+    branches: [depsagain]
 
 jobs:
   frontend:
